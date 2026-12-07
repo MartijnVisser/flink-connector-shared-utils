@@ -49,53 +49,19 @@ on:
         type: string
 
 jobs:
-  python_test:
+  resolve_flink_version:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        jdk: ${{ fromJSON(format('[{0}]', inputs.jdk_version)) }}
-    timeout-minutes: ${{ inputs.timeout_global }}
-    env:
-      MVN_COMMON_OPTIONS: -U -B --no-transfer-progress -DskipTests
-      MVN_CONNECTION_OPTIONS: -Dhttp.keepAlive=false -Dmaven.wagon.http.pool=false -Dmaven.wagon.httpconnectionManager.ttlSeconds=120
-      MVN_BUILD_OUTPUT_FILE: "/tmp/mvn_build_output.out"
+    timeout-minutes: 10
+    outputs:
+      resolved_version: ${{ steps.resolve.outputs.resolved_version }}
+      resolution_reason: ${{ steps.resolve.outputs.resolution_reason }}
     steps:
-      - run: echo "Running CI pipeline for JDK version ${{ matrix.jdk }}"
-
-      - name: Check out repository code
-        uses: actions/checkout@v6
-        with:
-          ref: "${{ inputs.connector_branch }}"
-
-      - name: Set JDK
-        uses: actions/setup-java@v5
-        with:
-          java-version: ${{ matrix.jdk }}
-          distribution: 'temurin'
-          cache: maven
-      
-      - name: Read maven version
-        if: ${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') != '' }}
-        # extract version from property
-        # distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.8.6/apache-maven-3.8.6-bin.zip
-        # => MAVEN_VERSION=3.8.6
-        run: cat .mvn/wrapper/maven-wrapper.properties | grep distributionUrl | grep -o -E "/[0-9]+\.[0-9]+\.[0-9]+/" | tr -d '/' | (echo -n "MAVEN_VERSION=" && cat) >> $GITHUB_ENV
-
-      - name: Setup Maven with mvnw version or version 3.8.6
-        uses: stCarolas/setup-maven@v5
-        with:
-          maven-version: ${{ env.MAVEN_VERSION || '3.8.6' }}
-
-      - name: "Set java11 compile target if required"
-        if: ${{ matrix.jdk == 11 }}
-        run: echo "MVN_COMMON_OPTIONS=${MVN_COMMON_OPTIONS} -P java11-target" >> $GITHUB_ENV
-
       - name: "Resolve Flink version"
+        id: resolve
         shell: bash
         env:
           INPUT_FLINK_VERSION: ${{ inputs.flink_version }}
           INPUT_PIN_EXACT: ${{ inputs.pin_exact_flink_version }}
-          MATRIX_JDK: ${{ matrix.jdk }}
         run: |
           set -euo pipefail
 
@@ -275,18 +241,62 @@ jobs:
 
           echo "Resolved Flink version: ${resolved_version} (${resolution_reason})"
           {
-            echo "RESOLVED_FLINK_VERSION=${resolved_version}"
-            echo "MVN_COMMON_OPTIONS=${MVN_COMMON_OPTIONS} -Dflink.version=${resolved_version}"
-          } >> "${GITHUB_ENV}"
+            echo "resolved_version=${resolved_version}"
+            echo "resolution_reason=${resolution_reason}"
+          } >> "${GITHUB_OUTPUT}"
 
           if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
             {
-              echo "### Python CI Flink Version Provenance (JDK ${MATRIX_JDK:-unknown})"
+              echo "### Python CI Flink Version Resolution"
               echo "| Requested | Resolved | Resolution |"
               echo "| :--- | :--- | :--- |"
               echo "| \`${INPUT_FLINK_VERSION}\` | \`${resolved_version}\` | ${resolution_reason} |"
             } >> "${GITHUB_STEP_SUMMARY}"
           fi
+
+  python_test:
+    needs: [resolve_flink_version]
+    name: "python_test (Flink ${{ needs.resolve_flink_version.outputs.resolved_version }}, JDK ${{ matrix.jdk }})"
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        jdk: ${{ fromJSON(format('[{0}]', inputs.jdk_version)) }}
+    timeout-minutes: ${{ inputs.timeout_global }}
+    env:
+      RESOLVED_FLINK_VERSION: ${{ needs.resolve_flink_version.outputs.resolved_version }}
+      MVN_COMMON_OPTIONS: -U -B --no-transfer-progress -Dflink.version=${{ needs.resolve_flink_version.outputs.resolved_version }} -DskipTests
+      MVN_CONNECTION_OPTIONS: -Dhttp.keepAlive=false -Dmaven.wagon.http.pool=false -Dmaven.wagon.httpconnectionManager.ttlSeconds=120
+      MVN_BUILD_OUTPUT_FILE: "/tmp/mvn_build_output.out"
+    steps:
+      - run: echo "Running Python CI pipeline for Flink ${{ env.RESOLVED_FLINK_VERSION }} / JDK ${{ matrix.jdk }}"
+
+      - name: Check out repository code
+        uses: actions/checkout@v6
+        with:
+          ref: "${{ inputs.connector_branch }}"
+
+      - name: Set JDK
+        uses: actions/setup-java@v5
+        with:
+          java-version: ${{ matrix.jdk }}
+          distribution: 'temurin'
+          cache: maven
+      
+      - name: Read maven version
+        if: ${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') != '' }}
+        # extract version from property
+        # distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.8.6/apache-maven-3.8.6-bin.zip
+        # => MAVEN_VERSION=3.8.6
+        run: cat .mvn/wrapper/maven-wrapper.properties | grep distributionUrl | grep -o -E "/[0-9]+\.[0-9]+\.[0-9]+/" | tr -d '/' | (echo -n "MAVEN_VERSION=" && cat) >> $GITHUB_ENV
+
+      - name: Setup Maven with mvnw version or version 3.8.6
+        uses: stCarolas/setup-maven@v5
+        with:
+          maven-version: ${{ env.MAVEN_VERSION || '3.8.6' }}
+
+      - name: "Set java11 compile target if required"
+        if: ${{ matrix.jdk == 11 }}
+        run: echo "MVN_COMMON_OPTIONS=${MVN_COMMON_OPTIONS} -P java11-target" >> $GITHUB_ENV
 
       - name: Compile
         timeout-minutes: ${{ inputs.timeout_test }}
