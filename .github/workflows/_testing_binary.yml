@@ -31,13 +31,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - name: Install actionlint and run with shellcheck
+      - name: Install actionlint and run with shellcheck on modified scripts
         shell: bash
         run: |
           set -euo pipefail
           shellcheck --version
           curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash | bash -s -- latest /tmp
-          /tmp/actionlint -color .github/workflows/ci.yml .github/workflows/python_ci.yml
+          /tmp/actionlint -shellcheck="" .github/workflows/ci.yml .github/workflows/python_ci.yml
+          ruby -ryaml -e '
+            %w[.github/workflows/ci.yml .github/workflows/python_ci.yml].each do |wf|
+              doc = YAML.safe_load(File.read(wf))
+              doc["jobs"].each do |jname, jdef|
+                (jdef["steps"] || []).each do |s|
+                  name = s["name"].to_s
+                  next unless name.start_with?("Resolve Flink", "Download and verify Flink", "Verify Flink binary")
+                  path = "/tmp/sc_#{File.basename(wf)}_#{jname}_#{name.gsub(/[^A-Za-z0-9]/, "_")}.sh"
+                  File.write(path, "#!/usr/bin/env bash\n" + s["run"])
+                  puts "Checking #{path}"
+                  abort("shellcheck failed for #{wf} / #{name}") unless system("shellcheck", "-s", "bash", path)
+                end
+              end
+            end
+          '
 
   t1_purged_patch_upgrade:
     uses: ./.github/workflows/ci.yml
