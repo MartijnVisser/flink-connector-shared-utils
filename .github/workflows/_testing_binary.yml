@@ -1,0 +1,127 @@
+################################################################################
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+# limitations under the License.
+################################################################################
+
+name: Verify FLINK-41846 Binary Resolution
+on:
+  push:
+    branches:
+      - FLINK-41846-agy-verify
+  pull_request:
+    branches:
+      - FLINK-41846-agy
+  workflow_dispatch:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install actionlint and run with shellcheck
+        shell: bash
+        run: |
+          set -euo pipefail
+          shellcheck --version
+          curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash | bash -s -- latest /tmp
+          /tmp/actionlint -color .github/workflows/ci.yml .github/workflows/python_ci.yml
+
+  t1_purged_patch_upgrade:
+    uses: ./.github/workflows/ci.yml
+    with:
+      flink_version: '2.3.0'
+      jdk_version: '17'
+      skip_archunit_tests: true
+      run_dependency_convergence: false
+
+  t2_minor_shorthand:
+    uses: ./.github/workflows/ci.yml
+    with:
+      flink_version: '2.3'
+      jdk_version: '17'
+      skip_archunit_tests: true
+      run_dependency_convergence: false
+
+  t3_current_patch:
+    uses: ./.github/workflows/ci.yml
+    with:
+      flink_version: '2.3.1'
+      jdk_version: '17'
+      skip_archunit_tests: true
+      run_dependency_convergence: false
+
+  t4_eol_archive_fallback:
+    uses: ./.github/workflows/ci.yml
+    with:
+      flink_version: '1.16.0'
+      jdk_version: '11'
+      skip_archunit_tests: true
+      run_dependency_convergence: false
+
+  t5_pin_exact_escape_hatch:
+    uses: ./.github/workflows/ci.yml
+    with:
+      flink_version: '2.3.0'
+      pin_exact_flink_version: true
+      jdk_version: '17'
+      skip_archunit_tests: true
+      run_dependency_convergence: false
+
+  t6_snapshot_uncached:
+    uses: ./.github/workflows/ci.yml
+    with:
+      flink_version: '2.3-SNAPSHOT'
+      jdk_version: '17'
+      skip_archunit_tests: true
+      run_dependency_convergence: false
+
+  t7_cache_hit_rerun:
+    needs: [t1_purged_patch_upgrade]
+    uses: ./.github/workflows/ci.yml
+    with:
+      flink_version: '2.3.0'
+      jdk_version: '17'
+      skip_archunit_tests: true
+      run_dependency_convergence: false
+
+  t8a_seed_legacy_cache:
+    if: github.event_name == 'push'
+    uses: apache/flink-connector-shared-utils/.github/workflows/ci.yml@ci_utils
+    with:
+      flink_version: '2.2.1'
+      jdk_version: '17'
+      skip_archunit_tests: true
+      run_dependency_convergence: false
+
+  t8b_migrated_cache_hit:
+    if: github.event_name == 'push'
+    needs: [t8a_seed_legacy_cache]
+    uses: ./.github/workflows/ci.yml
+    with:
+      flink_version: '2.2.1'
+      jdk_version: '17'
+      skip_archunit_tests: true
+      run_dependency_convergence: false
+
+  t10_explicit_flink_url:
+    uses: ./.github/workflows/ci.yml
+    with:
+      flink_version: '2.0.2'
+      flink_url: 'https://archive.apache.org/dist/flink/flink-2.0.2/flink-2.0.2-bin-scala_2.12.tgz'
+      cache_flink_binary: true
+      jdk_version: '17'
+      skip_archunit_tests: true
+      run_dependency_convergence: false
