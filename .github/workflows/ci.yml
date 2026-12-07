@@ -71,63 +71,22 @@ on:
         type: string
 
 jobs:
-  compile_and_test:
+  resolve_flink_version:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        jdk: ${{ fromJSON(format('[{0}]', inputs.jdk_version)) }}
-    timeout-minutes: ${{ inputs.timeout_global }}
-    env:
-      MVN_COMMON_OPTIONS: -U -B --no-transfer-progress
-      MVN_CONNECTION_OPTIONS: -Dhttp.keepAlive=false -Dmaven.wagon.http.pool=false -Dmaven.wagon.httpconnectionManager.ttlSeconds=120
-      FLINK_CACHE_DIR: "/tmp/cache/flink"
-      MVN_BUILD_OUTPUT_FILE: "/tmp/mvn_build_output.out"
-      MVN_LICENSE_OUTPUT_FILE: "/tmp/mvn_license_output.out"
-      MVN_VALIDATION_DIR: "/tmp/flink-validation-deployment"
+    timeout-minutes: 10
+    outputs:
+      resolved_version: ${{ steps.resolve.outputs.resolved_version }}
+      binary_url: ${{ steps.resolve.outputs.binary_url }}
+      checksum_url: ${{ steps.resolve.outputs.checksum_url }}
+      checksum_mode: ${{ steps.resolve.outputs.checksum_mode }}
+      source_host: ${{ steps.resolve.outputs.source_host }}
+      cache_binary: ${{ steps.resolve.outputs.cache_binary }}
+      cache_key: ${{ steps.resolve.outputs.cache_key }}
+      cache_restore_key: ${{ steps.resolve.outputs.cache_restore_key }}
+      resolution_reason: ${{ steps.resolve.outputs.resolution_reason }}
     steps:
-      - run: echo "Running CI pipeline for JDK version ${{ matrix.jdk }}"
-
-      - name: Check out repository code
-        uses: actions/checkout@v6
-        with:
-          ref: "${{ inputs.connector_branch }}"
-
-      - name: Set JDK
-        uses: actions/setup-java@v6.0.1
-        with:
-          java-version: ${{ matrix.jdk }}
-          distribution: 'temurin'
-          cache: maven
-
-      - name: Read maven version
-        if: ${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') != '' }}
-        # extract version from property 
-        # distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.8.6/apache-maven-3.8.6-bin.zip
-        # => MAVEN_VERSION=3.8.6
-        run: cat .mvn/wrapper/maven-wrapper.properties | grep distributionUrl | grep -o -E "/[0-9]+\.[0-9]+\.[0-9]+/" | tr -d '/' | (echo -n "MAVEN_VERSION=" && cat) >> $GITHUB_ENV
-        
-      - name: Setup Maven with mvnw version or version 3.8.6
-        uses: stCarolas/setup-maven@v5.1
-        with:
-          maven-version: ${{ env.MAVEN_VERSION || '3.8.6' }} 
-
-      - name: "Enable dependency convergence check"
-        if: ${{ inputs.run_dependency_convergence }}
-        run: echo "MVN_DEPENDENCY_CONVERGENCE=-Dflink.convergence.phase=install -Pcheck-convergence" >> $GITHUB_ENV
-
-      - name: "Enable optional maven profiles"
-        if: ${{ inputs.optional_maven_profiles }}
-        run: echo "MVN_COMMON_OPTIONS=${MVN_COMMON_OPTIONS} -P ${{ inputs.optional_maven_profiles }}" >> $GITHUB_ENV
-
-      - name: "Set java11 compile target if required"
-        if: ${{ matrix.jdk == 11 }}
-        run: echo "MVN_COMMON_OPTIONS=${MVN_COMMON_OPTIONS} -P java11-target" >> $GITHUB_ENV
-
-      - name: "Disable archunit tests"
-        if: ${{ inputs.skip_archunit_tests }}
-        run: echo "MVN_ARCHUNIT_TESTS=-DadditionalExcludes=**/*ArchitectureTest.java" >> $GITHUB_ENV
-
       - name: "Resolve Flink version and binary URL"
+        id: resolve
         shell: bash
         env:
           INPUT_FLINK_VERSION: ${{ inputs.flink_version }}
@@ -378,8 +337,7 @@ jobs:
           echo "Binary URL: ${binary_url} (host=${source_host}, caching=${cache_binary})"
 
           {
-            echo "RESOLVED_FLINK_VERSION=${resolved_version}"
-            echo "MVN_COMMON_OPTIONS=${MVN_COMMON_OPTIONS} -Dflink.version=${resolved_version}"
+            echo "resolved_version=${resolved_version}"
             echo "binary_url=${binary_url}"
             echo "checksum_url=${checksum_url}"
             echo "checksum_mode=${checksum_mode}"
@@ -388,7 +346,73 @@ jobs:
             echo "cache_key=${cache_key}"
             echo "cache_restore_key=${cache_restore_key}"
             echo "resolution_reason=${resolution_reason}"
-          } >> "${GITHUB_ENV}"
+          } >> "${GITHUB_OUTPUT}"
+
+  compile_and_test:
+    needs: [resolve_flink_version]
+    name: "compile_and_test (Flink ${{ needs.resolve_flink_version.outputs.resolved_version }}, JDK ${{ matrix.jdk }})"
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        jdk: ${{ fromJSON(format('[{0}]', inputs.jdk_version)) }}
+    timeout-minutes: ${{ inputs.timeout_global }}
+    env:
+      RESOLVED_FLINK_VERSION: ${{ needs.resolve_flink_version.outputs.resolved_version }}
+      MVN_COMMON_OPTIONS: -U -B --no-transfer-progress -Dflink.version=${{ needs.resolve_flink_version.outputs.resolved_version }}
+      MVN_CONNECTION_OPTIONS: -Dhttp.keepAlive=false -Dmaven.wagon.http.pool=false -Dmaven.wagon.httpconnectionManager.ttlSeconds=120
+      FLINK_CACHE_DIR: "/tmp/cache/flink"
+      MVN_BUILD_OUTPUT_FILE: "/tmp/mvn_build_output.out"
+      MVN_LICENSE_OUTPUT_FILE: "/tmp/mvn_license_output.out"
+      MVN_VALIDATION_DIR: "/tmp/flink-validation-deployment"
+      binary_url: ${{ needs.resolve_flink_version.outputs.binary_url }}
+      checksum_url: ${{ needs.resolve_flink_version.outputs.checksum_url }}
+      checksum_mode: ${{ needs.resolve_flink_version.outputs.checksum_mode }}
+      source_host: ${{ needs.resolve_flink_version.outputs.source_host }}
+      cache_binary: ${{ needs.resolve_flink_version.outputs.cache_binary }}
+      cache_key: ${{ needs.resolve_flink_version.outputs.cache_key }}
+      cache_restore_key: ${{ needs.resolve_flink_version.outputs.cache_restore_key }}
+    steps:
+      - run: echo "Running CI pipeline for Flink ${{ env.RESOLVED_FLINK_VERSION }} / JDK ${{ matrix.jdk }}"
+
+      - name: Check out repository code
+        uses: actions/checkout@v6
+        with:
+          ref: "${{ inputs.connector_branch }}"
+
+      - name: Set JDK
+        uses: actions/setup-java@v6.0.1
+        with:
+          java-version: ${{ matrix.jdk }}
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Read maven version
+        if: ${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') != '' }}
+        # extract version from property 
+        # distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.8.6/apache-maven-3.8.6-bin.zip
+        # => MAVEN_VERSION=3.8.6
+        run: cat .mvn/wrapper/maven-wrapper.properties | grep distributionUrl | grep -o -E "/[0-9]+\.[0-9]+\.[0-9]+/" | tr -d '/' | (echo -n "MAVEN_VERSION=" && cat) >> $GITHUB_ENV
+        
+      - name: Setup Maven with mvnw version or version 3.8.6
+        uses: stCarolas/setup-maven@v5.1
+        with:
+          maven-version: ${{ env.MAVEN_VERSION || '3.8.6' }} 
+
+      - name: "Enable dependency convergence check"
+        if: ${{ inputs.run_dependency_convergence }}
+        run: echo "MVN_DEPENDENCY_CONVERGENCE=-Dflink.convergence.phase=install -Pcheck-convergence" >> $GITHUB_ENV
+
+      - name: "Enable optional maven profiles"
+        if: ${{ inputs.optional_maven_profiles }}
+        run: echo "MVN_COMMON_OPTIONS=${MVN_COMMON_OPTIONS} -P ${{ inputs.optional_maven_profiles }}" >> $GITHUB_ENV
+
+      - name: "Set java11 compile target if required"
+        if: ${{ matrix.jdk == 11 }}
+        run: echo "MVN_COMMON_OPTIONS=${MVN_COMMON_OPTIONS} -P java11-target" >> $GITHUB_ENV
+
+      - name: "Disable archunit tests"
+        if: ${{ inputs.skip_archunit_tests }}
+        run: echo "MVN_ARCHUNIT_TESTS=-DadditionalExcludes=**/*ArchitectureTest.java" >> $GITHUB_ENV
 
       - name: Create cache dirs
         run: mkdir -p ${{ env.FLINK_CACHE_DIR }}
