@@ -96,7 +96,6 @@ jobs:
         run: |
           set -euo pipefail
 
-          FLINK_MAVEN_METADATA_URL="${FLINK_MAVEN_METADATA_URL:-https://repo1.maven.org/maven2/org/apache/flink/flink-core/maven-metadata.xml}"
           FLINK_DLCDN_BASE_URL="${FLINK_DLCDN_BASE_URL:-https://dlcdn.apache.org/flink}"
           FLINK_DOWNLOADS_BASE_URL="${FLINK_DOWNLOADS_BASE_URL:-https://downloads.apache.org/flink}"
           FLINK_ARCHIVE_BASE_URL="${FLINK_ARCHIVE_BASE_URL:-https://archive.apache.org/dist/flink}"
@@ -105,6 +104,24 @@ jobs:
           CURL_RETRY_DELAY="${CURL_RETRY_DELAY:-5}"
           CURL_CONNECT_TIMEOUT="${CURL_CONNECT_TIMEOUT:-20}"
           CURL_PROBE_MAX_TIME="${CURL_PROBE_MAX_TIME:-30}"
+
+          extract_minor_versions() {
+            local html_file="$1"
+            local minor="$2"
+            awk -v minor="$minor" '
+              {
+                line = $0
+                while (match(line, /href="flink-[0-9]+\.[0-9]+\.[0-9]+\/"/)) {
+                  token = substr(line, RSTART + 12, RLENGTH - 14)
+                  n = split(token, parts, ".")
+                  if (n == 3 && (parts[1] "." parts[2]) == minor) {
+                    print parts[3] " " token
+                  }
+                  line = substr(line, RSTART + RLENGTH)
+                }
+              }
+            ' "$html_file" | sort -k1,1nr -u | awk '{print $2}'
+          }
 
           probe_http_code() {
             local url="$1"
@@ -244,46 +261,29 @@ jobs:
               min_patch="0"
             fi
 
-            meta_file=$(mktemp)
-            trap 'rm -f "$meta_file"' EXIT
-            meta_code=""
-            if ! meta_code=$(fetch_file_with_retry "$FLINK_MAVEN_METADATA_URL" "$meta_file"); then
-              echo "::error::Failed to fetch Flink Maven metadata from ${FLINK_MAVEN_METADATA_URL} (HTTP ${meta_code})."
+            list_dir=$(mktemp -d)
+            trap 'rm -rf "$list_dir"' EXIT
+            dlcdn_index="${list_dir}/dlcdn.html"
+            dl_idx_code=""
+            if ! dl_idx_code=$(fetch_file_with_retry "${FLINK_DLCDN_BASE_URL}/" "$dlcdn_index"); then
+              echo "::error::Failed to list Flink releases from ${FLINK_DLCDN_BASE_URL}/ (HTTP ${dl_idx_code}); refusing to fall back to archive.apache.org."
               exit 1
             fi
 
-            all_minor_versions=()
-            eligible_candidates=()
+            latest_known=""
+            dlcdn_eligible=()
             while IFS= read -r ver; do
               [[ -z "$ver" ]] && continue
-              all_minor_versions+=("$ver")
+              if [[ -z "$latest_known" ]]; then
+                latest_known="$ver"
+              fi
               patch_num="${ver##*.}"
               if [[ "$patch_num" -ge "$min_patch" ]]; then
-                eligible_candidates+=("$ver")
+                dlcdn_eligible+=("$ver")
               fi
-            done < <(
-              awk -v minor="$minor" '
-                match($0, /<version>[0-9]+\.[0-9]+\.[0-9]+<\/version>/) {
-                  v = substr($0, RSTART + 9, RLENGTH - 19)
-                  n = split(v, parts, ".")
-                  if (n == 3 && (parts[1] "." parts[2]) == minor) {
-                    print parts[3] " " v
-                  }
-                }
-              ' "$meta_file" | sort -k1,1nr -u | awk '{print $2}'
-            )
+            done < <(extract_minor_versions "$dlcdn_index" "$minor")
 
-            if [[ "${#eligible_candidates[@]}" -eq 0 ]]; then
-              if [[ "${#all_minor_versions[@]}" -gt 0 ]]; then
-                echo "::error::No released Flink version >= ${INPUT_FLINK_VERSION} found in minor line ${minor} (latest on Maven Central: ${all_minor_versions[0]}). Refusing to downgrade."
-                exit 1
-              else
-                echo "::error::Failed to resolve Flink ${INPUT_FLINK_VERSION}. Hosts tried: repo1.maven.org (no ${minor}.x versions found), dlcdn.apache.org, archive.apache.org."
-                exit 1
-              fi
-            fi
-
-            for cand in "${eligible_candidates[@]}"; do
+            for cand in "${dlcdn_eligible[@]}"; do
               cand_url="${FLINK_DLCDN_BASE_URL}/flink-${cand}/flink-${cand}-bin-scala_2.12.tgz"
               dl_code=$(probe_http_code "$cand_url")
               if [[ "$dl_code" == "200" || "$dl_code" == "206" ]]; then
@@ -291,10 +291,10 @@ jobs:
                 binary_url="$cand_url"
                 checksum_url="${FLINK_DOWNLOADS_BASE_URL}/flink-${cand}/flink-${cand}-bin-scala_2.12.tgz.sha512"
                 source_host="dlcdn.apache.org"
-                resolution_reason="Maven Central + dlcdn.apache.org"
+                resolution_reason="latest on dlcdn.apache.org"
                 break
               elif [[ "$dl_code" == "404" ]]; then
-                echo "Candidate ${cand} not present on dlcdn.apache.org (HTTP 404); checking next candidate..."
+                echo "Candidate ${cand} directory exists on dlcdn.apache.org but tarball returned HTTP 404; checking next candidate..."
               else
                 echo "::error::Transient error probing dlcdn.apache.org for Flink ${cand} (HTTP ${dl_code}); refusing to fall back to archive.apache.org."
                 exit 1
@@ -302,8 +302,27 @@ jobs:
             done
 
             if [[ -z "$resolved_version" ]]; then
-              echo "No ${minor}.x binary on dlcdn.apache.org (HTTP 404); falling back to archive.apache.org"
-              for cand in "${eligible_candidates[@]}"; do
+              echo "No ${minor}.x (>= ${minor}.${min_patch}) binary on dlcdn.apache.org; checking archive.apache.org"
+              archive_index="${list_dir}/archive.html"
+              arch_idx_code=""
+              if ! arch_idx_code=$(fetch_file_with_retry "${FLINK_ARCHIVE_BASE_URL}/" "$archive_index"); then
+                echo "::error::Failed to list Flink releases from ${FLINK_ARCHIVE_BASE_URL}/ (HTTP ${arch_idx_code})."
+                exit 1
+              fi
+
+              archive_eligible=()
+              while IFS= read -r ver; do
+                [[ -z "$ver" ]] && continue
+                if [[ -z "$latest_known" ]]; then
+                  latest_known="$ver"
+                fi
+                patch_num="${ver##*.}"
+                if [[ "$patch_num" -ge "$min_patch" ]]; then
+                  archive_eligible+=("$ver")
+                fi
+              done < <(extract_minor_versions "$archive_index" "$minor")
+
+              for cand in "${archive_eligible[@]}"; do
                 cand_url="${FLINK_ARCHIVE_BASE_URL}/flink-${cand}/flink-${cand}-bin-scala_2.12.tgz"
                 arch_code=$(probe_http_code "$cand_url")
                 if [[ "$arch_code" == "200" || "$arch_code" == "206" ]]; then
@@ -311,7 +330,7 @@ jobs:
                   binary_url="$cand_url"
                   checksum_url="${cand_url}.sha512"
                   source_host="archive.apache.org"
-                  resolution_reason="EOL minor fallback (Maven Central + archive.apache.org)"
+                  resolution_reason="EOL minor fallback (archive.apache.org)"
                   echo "::warning::Flink minor line ${minor} is no longer on dlcdn.apache.org; using ${resolved_version} from archive.apache.org."
                   break
                 elif [[ "$arch_code" == "404" ]]; then
@@ -324,8 +343,13 @@ jobs:
             fi
 
             if [[ -z "$resolved_version" ]]; then
-              echo "::error::Failed to resolve Flink ${INPUT_FLINK_VERSION}. Candidates checked: ${eligible_candidates[*]}. Hosts tried: dlcdn.apache.org (HTTP 404), archive.apache.org (HTTP 404)."
-              exit 1
+              if [[ -n "$latest_known" ]]; then
+                echo "::error::No released Flink version >= ${INPUT_FLINK_VERSION} found in minor line ${minor} (latest available: ${latest_known}). Refusing to downgrade."
+                exit 1
+              else
+                echo "::error::Failed to resolve Flink ${INPUT_FLINK_VERSION}. Hosts tried: dlcdn.apache.org (no ${minor}.x binary), archive.apache.org (no ${minor}.x binary)."
+                exit 1
+              fi
             fi
 
             cache_binary="true"
