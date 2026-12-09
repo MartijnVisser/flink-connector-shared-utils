@@ -85,13 +85,17 @@ jobs:
       jdk_version: '17'
       skip_archunit_tests: true
       run_dependency_convergence: false
+  # One leg per flink-connector-parent version and Maven setup that connectors use, plus the next
+  # one, see the README. The branch's own test project is the most common setup: parent 2.0.0
+  # without a Maven wrapper.
   multiple-branches:
     strategy:
       fail-fast: false
       matrix:
         flink_branches: [{
           flink: '2.3',
-          jdk: '17'
+          # JDK 21 only on Flink 2.x, where Flink documents it as experimental
+          jdk: '17, 21'
           # By not specifying a branch, it should default to the branch that triggers this workflow
         }, {
           flink: '1.20',
@@ -100,9 +104,21 @@ jobs:
           branch: ci_utils
         }, {
           flink: '1.20',
-          jdk: '11',
+          jdk: '8, 11',
           # By specifying a different branch, it should check out this specified branch
           branch: test_project
+        }, {
+          flink: '1.20',
+          jdk: '8, 11, 17',
+          branch: test_project_parent_1.1
+        }, {
+          flink: '2.2',
+          jdk: '11, 17, 21',
+          branch: test_project_maven_wrapper
+        }, {
+          flink: '2.3',
+          jdk: '11, 17, 21',
+          branch: test_project_maven_3.9
         }]
     uses: ./.github/workflows/ci.yml
     with:
