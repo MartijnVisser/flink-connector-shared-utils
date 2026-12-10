@@ -1,0 +1,79 @@
+################################################################################
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+# limitations under the License.
+################################################################################
+
+# Resolves the Maven version for ci.yml and python_ci.yml from the connector's own build, with
+# .github/scripts/resolve_maven_version.sh from the same commit as this file.
+
+on:
+  workflow_call:
+    inputs:
+      connector_branch:
+        description: "Branch that need to be checked out"
+        required: false
+        type: string
+    outputs:
+      maven_version:
+        value: ${{ jobs.resolve.outputs.maven_version }}
+      maven_source:
+        value: ${{ jobs.resolve.outputs.maven_source }}
+
+jobs:
+  resolve:
+    name: Resolve Maven version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      maven_version: ${{ steps.resolve.outputs.maven_version }}
+      maven_source: ${{ steps.resolve.outputs.maven_source }}
+    steps:
+      - name: Check out repository code
+        uses: actions/checkout@v7
+        with:
+          ref: "${{ inputs.connector_branch }}"
+
+      # job.workflow_repository and job.workflow_sha name this file's own repository and commit,
+      # not the caller's. Only the scripts, so that no pom.xml of this repository is checked out.
+      - name: Check out the resolver script
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .shared-utils
+          sparse-checkout: .github/scripts/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # Its own cache key, not setup-java's: that key is the pom hash only, so a cache saved here
+      # would replace the build jobs' cache.
+      - name: Set JDK
+        uses: actions/setup-java@v6.0.1
+        with:
+          java-version: 17
+          distribution: 'temurin'
+
+      - name: Cache the Maven repository for resolving
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-resolve-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: maven-resolve-${{ runner.os }}-
+
+      - name: Resolve Maven version
+        id: resolve
+        shell: bash
+        run: bash .shared-utils/.github/scripts/resolve_maven_version.sh

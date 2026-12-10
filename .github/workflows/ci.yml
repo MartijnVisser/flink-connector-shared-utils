@@ -79,8 +79,13 @@ jobs:
       cache_flink_binary: ${{ inputs.cache_flink_binary }}
       pin_exact_flink_version: ${{ inputs.pin_exact_flink_version }}
 
+  resolve_maven_version:
+    uses: ./.github/workflows/_resolve_maven_version.yml
+    with:
+      connector_branch: ${{ inputs.connector_branch }}
+
   compile_and_test:
-    needs: [resolve_flink_version]
+    needs: [resolve_flink_version, resolve_maven_version]
     name: "compile_and_test (Flink ${{ needs.resolve_flink_version.outputs.resolved_version }}, JDK ${{ matrix.jdk }})"
     runs-on: ubuntu-latest
     strategy:
@@ -117,17 +122,10 @@ jobs:
           distribution: 'temurin'
           cache: maven
 
-      - name: Read maven version
-        if: ${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') != '' }}
-        # extract version from property 
-        # distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.8.6/apache-maven-3.8.6-bin.zip
-        # => MAVEN_VERSION=3.8.6
-        run: cat .mvn/wrapper/maven-wrapper.properties | grep distributionUrl | grep -o -E "/[0-9]+\.[0-9]+\.[0-9]+/" | tr -d '/' | (echo -n "MAVEN_VERSION=" && cat) >> $GITHUB_ENV
-        
-      - name: Setup Maven with mvnw version or version 3.8.6
+      - name: Setup Maven ${{ needs.resolve_maven_version.outputs.maven_version }} (${{ needs.resolve_maven_version.outputs.maven_source }})
         uses: stCarolas/setup-maven@v5.1
         with:
-          maven-version: ${{ env.MAVEN_VERSION || '3.8.6' }} 
+          maven-version: ${{ needs.resolve_maven_version.outputs.maven_version }}
 
       - name: "Enable dependency convergence check"
         if: ${{ inputs.run_dependency_convergence }}

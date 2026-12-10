@@ -28,6 +28,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: bash .github/scripts/test_resolve_flink_version.sh
+  resolve-maven-version-script:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash .github/scripts/test_resolve_maven_version.sh
   specific-version:
     uses: ./.github/workflows/ci.yml
     with:
