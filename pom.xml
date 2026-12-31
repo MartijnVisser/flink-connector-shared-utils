@@ -95,13 +95,14 @@ under the License.
         <surefire.module.config/>
 
         <!-- Maven plugin versions -->
-        <apache-rat-plugin.version>0.13</apache-rat-plugin.version>
+        <!-- 0.17 and 0.18 don't check the license headers of shell scripts, see RAT-592. -->
+        <apache-rat-plugin.version>0.16.1</apache-rat-plugin.version>
         <checkstyle.version>10.18.2</checkstyle.version>
         <cyclonedx-maven-plugin.version>2.9.3</cyclonedx-maven-plugin.version>
         <directory-maven-plugin.version>1.0</directory-maven-plugin.version>
         <exec-maven-plugin.version>3.6.4</exec-maven-plugin.version>
         <google-java-format.version>1.24.0</google-java-format.version>
-        <japicmp-maven-plugin.version>0.18.5</japicmp-maven-plugin.version>
+        <japicmp-maven-plugin.version>0.28.0</japicmp-maven-plugin.version>
         <maven-checkstyle-plugin.version>3.6.0</maven-checkstyle-plugin.version>
         <maven-compiler-plugin.version>3.16.0</maven-compiler-plugin.version>
         <maven-shade-plugin.version>3.6.2</maven-shade-plugin.version>
@@ -264,29 +265,31 @@ under the License.
                         <consoleOutput>true</consoleOutput>
                         <excludeSubProjects>false</excludeSubProjects>
                         <numUnapprovedLicenses>0</numUnapprovedLicenses>
+                        <!-- Only accept the full ASF header, not the other licenses that RAT knows. -->
+                        <addDefaultLicenses>false</addDefaultLicenses>
+                        <addDefaultLicenseMatchers>false</addDefaultLicenseMatchers>
                         <licenses>
-                            <!-- Enforce this license:
-                                Licensed to the Apache Software Foundation (ASF) under one
-                                or more contributor license agreements.  See the NOTICE file
-                                distributed with this work for additional information
-                                regarding copyright ownership.  The ASF licenses this file
-                                to you under the Apache License, Version 2.0 (the
-                                "License"); you may not use this file except in compliance
-                                with the License.  You may obtain a copy of the License at
-                                  http://www.apache.org/licenses/LICENSE-2.0
-                                Unless required by applicable law or agreed to in writing,
-                                software distributed under the License is distributed on an
-                                "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-                                KIND, either express or implied.  See the License for the
-                                specific language governing permissions and limitations
-                                under the License.
-                            -->
                             <license implementation="org.apache.rat.analysis.license.SimplePatternBasedLicense">
                                 <licenseFamilyCategory>AL2</licenseFamilyCategory>
                                 <licenseFamilyName>Apache License 2.0</licenseFamilyName>
                                 <notes/>
                                 <patterns>
-                                    <pattern>Licensed to the Apache Software Foundation (ASF) under one</pattern>
+                                    <pattern>
+                                        Licensed to the Apache Software Foundation (ASF) under one
+                                        or more contributor license agreements.  See the NOTICE file
+                                        distributed with this work for additional information
+                                        regarding copyright ownership.  The ASF licenses this file
+                                        to you under the Apache License, Version 2.0 (the
+                                        "License"); you may not use this file except in compliance
+                                        with the License.  You may obtain a copy of the License at
+                                          http://www.apache.org/licenses/LICENSE-2.0
+                                        Unless required by applicable law or agreed to in writing,
+                                        software distributed under the License is distributed on an
+                                        "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+                                        KIND, either express or implied.  See the License for the
+                                        specific language governing permissions and limitations
+                                        under the License.
+                                    </pattern>
                                 </patterns>
                             </license>
                         </licenses>
@@ -309,6 +312,8 @@ under the License.
                             <exclude>.github/**</exclude>
                             <!-- Build files -->
                             <exclude>**/*.iml</exclude>
+                            <!-- Generated by the Maven wrapper, its @REM prefixes break up the header -->
+                            <exclude>**/mvnw.cmd</exclude>
                             <!-- Generated content -->
                             <exclude>tools/japicmp-output/**</exclude>
                             <exclude>**/target/**</exclude>
