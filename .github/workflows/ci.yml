@@ -69,6 +69,10 @@ on:
         description: "Optional maven profiles."
         required: false
         type: string
+      test_groups:
+        description: "Groups of modules to test in parallel jobs, as quoted lists of artifact ids (e.g. '\"module-a,module-b\", \"module-c\"'). Every module must be in exactly one group. If not set, one job runs everything."
+        required: false
+        type: string
 
 jobs:
   resolve_flink_version:
@@ -81,11 +85,16 @@ jobs:
 
   compile_and_test:
     needs: [resolve_flink_version]
-    name: "compile_and_test (Flink ${{ needs.resolve_flink_version.outputs.resolved_version }}, JDK ${{ matrix.jdk }})"
+    name: "compile_and_test (Flink ${{ needs.resolve_flink_version.outputs.resolved_version }}, JDK ${{ matrix.jdk }}${{ inputs.test_groups && format(', {0}', matrix.test_group || 'checks') || '' }})"
     runs-on: ubuntu-latest
     strategy:
+      # A failing test group should not hide the results of the other groups.
+      fail-fast: ${{ !inputs.test_groups }}
       matrix:
         jdk: ${{ fromJSON(format('[{0}]', inputs.jdk_version)) }}
+        # The empty group builds and checks all modules. It also runs the tests, unless test_groups
+        # is set.
+        test_group: ${{ fromJSON(inputs.test_groups && format('["", {0}]', inputs.test_groups) || '[""]') }}
     timeout-minutes: ${{ inputs.timeout_global }}
     env:
       RESOLVED_FLINK_VERSION: ${{ needs.resolve_flink_version.outputs.resolved_version }}
@@ -327,11 +336,12 @@ jobs:
           fi
 
       - name: Compile and test
+        if: ${{ !matrix.test_group }}
         timeout-minutes: ${{ inputs.timeout_test }}
         run: |
           set -o pipefail
 
-          mvn clean deploy ${MVN_COMMON_OPTIONS} \
+          mvn clean deploy ${MVN_COMMON_OPTIONS} ${{ inputs.test_groups && '-DskipTests' || '' }} \
             -Dorg.slf4j.simpleLogger.log.org.apache.maven.plugins.shade.mojo.ShadeMojo=debug \
             -DaltDeploymentRepository=validation_repository::default::file:${{ env.MVN_VALIDATION_DIR }} \
             -Dscala-2.12 \
@@ -342,6 +352,44 @@ jobs:
             -Dlog4j.configurationFile=file://$(pwd)/tools/ci/log4j.properties \
             | tee ${{ env.MVN_BUILD_OUTPUT_FILE }}
 
+      # A module that is in no group would lose its tests without any job failing.
+      - name: Check that every module is in one test group
+        if: ${{ inputs.test_groups && !matrix.test_group }}
+        env:
+          TEST_GROUPS: ${{ inputs.test_groups }}
+        run: |
+          # Modules that build a jar, so not the parent. Maven 3.8 prints the plugin as
+          # maven-jar-plugin, Maven 3.9 as jar.
+          grep -oE -e '--- (maven-)?jar(-plugin)?:[^ ]+:jar \(default-jar\) @ [^ ]+' ${MVN_BUILD_OUTPUT_FILE} \
+            | sed 's/.* @ //' | sort > /tmp/modules
+          tr -d '" ' <<< "${TEST_GROUPS}" | tr ',' '\n' | sort > /tmp/grouped_modules
+          if ! diff /tmp/modules /tmp/grouped_modules; then
+            echo "::error::test_groups must contain every module exactly once. '<' is missing from it, '>' is unknown or listed twice."
+            exit 1
+          fi
+
+      - name: Test modules
+        if: ${{ matrix.test_group }}
+        timeout-minutes: ${{ inputs.timeout_test }}
+        env:
+          TEST_GROUP: ${{ matrix.test_group }}
+        run: |
+          TEST_GROUP="${TEST_GROUP// /}"
+          MODULES=":${TEST_GROUP//,/,:}"
+
+          # The restored Maven cache contains the connector's own modules, as built by an older
+          # commit. Replace those the group depends on, otherwise the tests run against the old ones.
+          mvn clean install -DskipTests -Dfast -am -pl ${MODULES} ${MVN_COMMON_OPTIONS} \
+            -Dscala-2.12 \
+            ${{ env.MVN_CONNECTION_OPTIONS }}
+
+          mvn clean verify -pl ${MODULES} ${MVN_COMMON_OPTIONS} \
+            -Dscala-2.12 \
+            -Prun-end-to-end-tests -DdistDir=${{ env.FLINK_CACHE_DIR }}/flink-${{ env.RESOLVED_FLINK_VERSION }} \
+            ${{ env.MVN_ARCHUNIT_TESTS }} \
+            ${{ env.MVN_CONNECTION_OPTIONS }} \
+            -Dlog4j.configurationFile=file://$(pwd)/tools/ci/log4j.properties
+
       # Maven 3.9 prints mojo banners using the plugin's goal prefix ("deploy:<version>:deploy")
       # rather than its artifactId ("maven-deploy-plugin:<version>:deploy"). flink-ci-tools'
       # DeployParser and DependencyParser match on the artifactId spelling, so on Maven 3.9 they
@@ -350,6 +398,7 @@ jobs:
       # Remove the two banner substitutions once connectors use the parser fix from FLINK-40459.
       # ShadeParser also counts skipped POMs as bundled. Drop those records from the checker input.
       - name: Prepare Maven build log for the license checker
+        if: ${{ !matrix.test_group }}
         run: |
           sed -E \
             -e 's/^(\[INFO\] --- )deploy:/\1maven-deploy-plugin:/' \
@@ -359,6 +408,7 @@ jobs:
           mv ${MVN_BUILD_OUTPUT_FILE}.normalized ${MVN_BUILD_OUTPUT_FILE}
 
       - name: Check licensing
+        if: ${{ !matrix.test_group }}
         run: |
           set -o pipefail
 

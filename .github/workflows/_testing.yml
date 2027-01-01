@@ -81,6 +81,12 @@ jobs:
       jdk_version: '17'
       skip_archunit_tests: true
       run_dependency_convergence: false
+  split-tests:
+    uses: ./.github/workflows/ci.yml
+    with:
+      flink_version: '2.2'
+      jdk_version: '17'
+      test_groups: '"module-with-tests, module-with-no-tests"'
   # runs the Python test project in flink-python against the scripts in python/
   python:
     uses: ./.github/workflows/python_ci.yml
